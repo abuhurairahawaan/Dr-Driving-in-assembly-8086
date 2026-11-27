@@ -1000,3 +1000,764 @@ cone_b: dw 0, 1, 8, C_DGRAY, C_WHEEL
  dw 3, 5, 5, C_WHITE, C_LGRAY
  dw 5, 7, 4, C_CONE, C_ORANGE2
  dw 7, 8, 2, C_CONE, C_ORANGE2
+; ===== PHASE 1 - MEMBER 2 =====
+; gfx.asm - projection and sprites
+; Camera model: horizon row HZ, row offset dy below horizon <-> depth 6160/dy (units of 1/8 m)
+; screen x = 160 + Xrel * dy / 40   (Xrel in decimetres)
+
+proj_x:                    ; AX=Xrel CX=dy -> AX=screen x
+ push bx
+ push dx
+ imul cx
+ mov bx, 40
+ idiv bx
+ add ax, 160
+ pop dx
+ pop bx
+ ret
+
+
+; CRECT xu, ytop, wu, hu, colour : x in 1/16 of car width, y/h in 1/16 of car height (ytop = top edge above base)
+%macro CRECT 5
+ mov ax, [cr_x0]
+ add ax, [cr_wt+%1*2]
+ mov bx, [cr_base]
+ sub bx, [cr_qt+%2*2]
+ mov cx, [cr_wt+%3*2]
+ mov dx, [cr_qt+%4*2]
+ mov si, %5
+ call fillrect
+%endmacro
+
+build_sky:                 ; paints sky, sun, clouds, hills once into skycache
+ pusha
+ push ds
+ push es
+ mov es, [bufseg]
+ xor ax, ax
+ mov cx, SCRW
+ xor bx, bx
+ mov dx, 18
+ mov si, C_SKYT
+ call fillrect
+ mov bx, 18
+ mov si, C_SKYM
+ call fillrect
+ mov bx, 36
+ mov dx, 16
+ mov si, C_SKY
+ call fillrect
+ mov bx, 52
+ mov dx, HZ-51
+ mov si, C_HAZE
+ call fillrect
+ mov ax, 252
+ mov bx, 24
+ mov cx, 15
+ mov si, C_SUNG
+ call fillcircle
+ mov cx, 9
+ mov si, C_SUN
+ call fillcircle
+ mov ax, 30
+ mov bx, 22
+ call draw_cloud
+ mov ax, 105
+ mov bx, 36
+ call draw_cloud
+ mov ax, 170
+ mov bx, 14
+ call draw_cloud
+ mov ax, 285
+ mov bx, 44
+ call draw_cloud
+ mov si, hill1
+ mov word [hl_col], C_HILL1
+ call draw_hills
+ mov si, hill2
+ mov word [hl_col], C_HILL2
+ call draw_hills
+ xor ax, ax
+ mov bx, HZ-3
+ mov cx, SCRW
+ mov dx, 4
+ mov si, C_HAZE
+ call fillrect
+ mov ax, es
+ mov ds, ax
+ push cs
+ pop es
+ xor si, si
+ mov di, skycache
+ mov cx, (HZ+1)*SCRW/2
+ cld
+ rep movsw
+ pop es
+ pop ds
+ popa
+ ret
+
+draw_sky:                  ; ES = back buffer; one fast copy of the cached sky
+ pusha
+ mov si, skycache
+ xor di, di
+ mov cx, (HZ+1)*SCRW/2
+ cld
+ rep movsw
+ popa
+ ret
+
+draw_hills:                ; SI = table of (x, radius) ending with -1, colour in [hl_col]
+ pusha
+.h:
+ mov ax, [si]
+ cmp ax, -1
+ je .d
+ mov cx, [si+2]
+ mov bx, HZ+8
+ push si
+ mov si, [hl_col]
+ call fillcircle
+ pop si
+ add si, 4
+ jmp .h
+.d:
+ popa
+ ret
+
+draw_cloud:                ; AX=x BX=y
+ pusha
+ mov [cl_x], ax
+ mov [cl_y], bx
+ mov word [cl_c], C_CLOUD2
+ mov word [cl_o], 3
+.p:
+ mov di, cloud_tab
+ mov cx, 4
+.c:
+ push cx
+ mov ax, [di]
+ add ax, [cl_x]
+ mov bx, [di+2]
+ add bx, [cl_y]
+ add bx, [cl_o]
+ mov cx, [di+4]
+ mov si, [cl_c]
+ call fillcircle
+ pop cx
+ add di, 6
+ loop .c
+ mov ax, [cl_x]
+ sub ax, 2
+ mov bx, [cl_y]
+ add bx, [cl_o]
+ mov cx, 32
+ mov dx, 5
+ mov si, [cl_c]
+ call fillrect
+ cmp word [cl_o], 0
+ je .d
+ mov word [cl_c], C_WHITE
+ mov word [cl_o], 0
+ jmp .p
+.d:
+ popa
+ ret
+
+draw_car_rear:             ; AX=centre x BX=base y CX=w DX=h SI=body colour (realistic rear view)
+ pusha
+ mov [cr_w], cx
+ mov [cr_base], bx
+ mov [cr_col], si
+ mov [cr_h], dx
+ mov si, cx
+ shr si, 1
+ sub ax, si
+ mov [cr_x0], ax
+ cmp dx, 14
+ jae .detail
+ popa
+ jmp draw_car_rear_s
+.detail:
+ xor di, di
+.t:
+ mov ax, di
+ mul word [cr_h]
+ shr ax, 4
+ mov bx, di
+ shl bx, 1
+ mov [cr_qt+bx], ax
+ mov ax, di
+ mul word [cr_w]
+ shr ax, 4
+ mov [cr_wt+bx], ax
+ inc di
+ cmp di, 17
+ jb .t
+ mov ax, [cr_col]
+ xor ah, ah
+ mov [cr_lt], ax
+ mov [cr_dk], ax
+ mov bx, car_shade
+ mov cx, 6
+.f:
+ cmp al, [bx]
+ jne .n
+ mov dl, [bx+1]
+ xor dh, dh
+ mov [cr_lt], dx
+ mov dl, [bx+2]
+ mov [cr_dk], dx
+ jmp .lamps
+.n:
+ add bx, 3
+ loop .f
+.lamps:
+ mov word [cr_lamp], C_RED
+ mov ax, [cr_dk]
+ mov [cr_bar], ax
+ cmp word [cr_brk], 0
+ je .draw
+ mov word [cr_lamp], C_BRAKE
+ mov word [cr_bar], C_BRAKE
+.draw:
+ CRECT 0, 1, 16, 1, C_DGRAY         ; ground shadow
+ CRECT 4, 3, 8, 2, C_DASH          ; dark underbody
+ CRECT 0, 4, 3, 3, C_WHEEL          ; tyres
+ CRECT 13, 4, 3, 3, C_WHEEL
+ CRECT 2, 5, 12, 3, [cr_dk]         ; bumper
+ CRECT 2, 3, 12, 1, C_WHEEL         ; valance
+ CRECT 0, 9, 16, 4, [cr_col]        ; trunk / body
+ CRECT 0, 6, 16, 1, [cr_dk]         ; lower shade
+ CRECT 0, 9, 16, 1, [cr_lt]         ; shoulder highlight
+ CRECT 3, 8, 10, 1, [cr_bar]        ; light bar
+ CRECT 0, 9, 3, 2, [cr_lamp]        ; tail lamps
+ CRECT 13, 9, 3, 2, [cr_lamp]
+ CRECT 0, 7, 3, 1, C_ORANGE         ; indicators
+ CRECT 13, 7, 3, 1, C_ORANGE
+ CRECT 6, 8, 4, 2, C_CREAM          ; number plate
+ CRECT 7, 9, 2, 1, C_LGRAY          ; badge
+ CRECT 11, 3, 2, 1, C_LGRAY         ; exhaust tip
+ CRECT 2, 13, 12, 4, [cr_col]       ; cabin
+ CRECT 3, 16, 10, 3, [cr_col]       ; roof
+ CRECT 4, 16, 8, 1, [cr_lt]         ; roof highlight
+ CRECT 3, 13, 10, 3, C_GLASS        ; rear window
+ CRECT 4, 15, 8, 2, C_GLASS
+ CRECT 4, 13, 2, 1, C_GLASSL        ; reflections
+ CRECT 5, 12, 2, 1, C_GLASSL
+ CRECT 6, 15, 4, 1, [cr_lamp]       ; third brake light
+ CRECT 0, 12, 2, 2, [cr_dk]         ; mirrors
+ CRECT 14, 12, 2, 2, [cr_dk]
+ popa
+ ret
+
+draw_car_rear_s:           ; small/far cars (old simple version)
+ pusha
+ mov [cr_w], cx
+ mov [cr_base], bx
+ mov [cr_col], si
+ mov si, cx
+ shr si, 1
+ sub ax, si
+ mov [cr_x0], ax
+ cmp dx, 8
+ jae .full
+ mov bx, [cr_base]
+ sub bx, dx
+ mov cx, [cr_w]
+ mov si, [cr_col]
+ call fillrect
+ popa
+ ret
+.full:
+ mov ax, dx
+ shr ax, 3
+ mov [cr_q], ax
+ mov ax, [cr_w]
+ shr ax, 3
+ mov [cr_w8], ax
+ mov ax, [cr_q]
+ mov bx, 5
+ mul bx
+ mov dx, ax
+ mov bx, [cr_base]
+ sub bx, ax
+ mov ax, [cr_x0]
+ mov cx, [cr_w]
+ mov si, [cr_col]
+ call fillrect
+ mov ax, [cr_q]
+ mov dx, ax
+ shl dx, 1
+ add dx, ax
+ shl ax, 3
+ mov bx, [cr_base]
+ sub bx, ax
+ mov ax, [cr_x0]
+ add ax, [cr_w8]
+ mov cx, [cr_w]
+ sub cx, [cr_w8]
+ sub cx, [cr_w8]
+ mov si, [cr_col]
+ call fillrect
+ mov ax, [cr_q]
+ mov dx, ax
+ shl dx, 1
+ mov bx, ax
+ shl bx, 3
+ sub bx, ax
+ neg bx
+ add bx, [cr_base]
+ mov ax, [cr_w]
+ shr ax, 2
+ mov cx, [cr_w]
+ shr cx, 1
+ add ax, [cr_x0]
+ mov si, C_GLASS
+ call fillrect
+ mov ax, [cr_q]
+ mov dx, ax
+ shl ax, 2
+ mov bx, [cr_base]
+ sub bx, ax
+ mov cx, [cr_w8]
+ or cx, cx
+ jnz .tl
+ mov cx, 1
+.tl:
+ mov [cr_tl], cx
+ mov ax, [cr_x0]
+ mov si, C_RED
+ call fillrect
+ mov ax, [cr_x0]
+ add ax, [cr_w]
+ sub ax, [cr_tl]
+ call fillrect
+ mov ax, [cr_q]
+ mov dx, ax
+ mov bx, [cr_base]
+ sub bx, ax
+ mov cx, [cr_w]
+ shr cx, 2
+ mov ax, [cr_x0]
+ add ax, [cr_w8]
+ mov si, C_BLACK
+ call fillrect
+ mov ax, [cr_x0]
+ add ax, [cr_w]
+ sub ax, [cr_w8]
+ sub ax, cx
+ call fillrect
+ popa
+ ret
+
+draw_player_car:           ; third-person: player car sits at depth camoff (dy=96)
+ mov ax, [px]
+ sub ax, [camx]
+ mov cx, 96
+ call proj_x
+ mov bx, 160
+ mov cx, 43
+ mov dx, 31
+ mov si, C_ORANGE
+ xor di, di
+ cmp byte [keys+K_SPACE], 0
+ je .nb
+ inc di
+.nb:
+ mov [cr_brk], di
+ call draw_car_rear
+ mov word [cr_brk], 0
+ ret
+
+; hud.asm - cockpit (bonnet, dash, wheel) and the simple "Lite" HUD
+init_tables:
+ cld
+ xor si, si
+.l:
+ mov ax, si
+ sub ax, 160
+ imul ax
+ mov bx, 1422
+ div bx
+ add ax, 148
+ mov [bontop+si], al
+ inc si
+ cmp si, SCRW
+ jb .l
+ ret
+
+draw_cockpit:              ; first-person: dash + bonnet + steering wheel
+ xor ax, ax
+ mov bx, DASHY
+ mov cx, SCRW
+ mov dx, 200-DASHY
+ mov si, C_DASH
+ call fillrect
+ xor di, di
+.c:
+ xor bh, bh
+ mov bl, [bontop+di]
+ mov dx, DASHY
+ sub dx, bx
+ mov ax, di
+ mov cx, 1
+ mov si, C_ORANGE
+ call fillrect
+ mov cx, dx
+ shr cx, 1
+ add bx, cx
+ sub dx, cx
+ mov cx, 1
+ mov si, C_ORANGE2
+ call fillrect
+ inc di
+ cmp di, SCRW
+ jb .c
+ mov ax, 282
+ mov bx, 176
+ mov cx, 44
+ mov dx, 36
+ mov si, C_WHEEL
+ call ring
+ mov ax, 246
+ mov bx, 174
+ mov cx, 72
+ mov dx, 5
+ mov si, C_WHEEL
+ call fillrect
+ mov ax, 282
+ mov bx, 176
+ mov cx, 9
+ mov si, C_LGRAY
+ call fillcircle
+ SETTXT C_BLACK, 1
+ mov ax, 278
+ mov bx, 172
+ mov dl, 'S'
+ call putc
+ ret
+
+draw_dash_strip:           ; third-person: plain dashboard strip
+ xor ax, ax
+ mov bx, DASHY
+ mov cx, SCRW
+ mov dx, 200-DASHY
+ mov si, C_DASH
+ call fillrect
+ ret
+
+hud_top:                   ; time bar, distance, score
+ SETTXT C_WHITE, 1
+ mov ax, 4
+ mov bx, 12
+ mov si, txt_time
+ call print_str
+ mov ax, 9
+ mov bx, 22
+ mov cx, 7
+ mov dx, 120
+ mov si, C_TRACK
+ call fillrect
+ mov ax, [timeleft]
+ xor dx, dx
+ mov cx, 44
+ div cx
+ mov dx, ax
+ mov bx, 142
+ sub bx, dx
+ mov ax, 9
+ mov cx, 7
+ mov si, C_RED
+ call fillrect
+ SETTXT C_WHITE, 1
+ mov ax, 24
+ mov bx, 6
+ mov si, txt_dist
+ call print_str
+ mov dx, [pos]
+ shr dx, 3
+ mov ax, 64
+ mov bx, 6
+ call print_num_nz
+ mov ax, [pn_endx]
+ mov bx, 6
+ mov si, txt_of
+ call print_str
+ SETTXT C_YELLOW, 1
+ mov ax, 24
+ mov bx, 15
+ mov si, txt_score
+ call print_str
+ mov dx, [score]
+ mov ax, 72
+ mov bx, 15
+ call print_num_nz
+ ret
+
+hud_bottom:                ; speed box + fuel bar
+ mov ax, 96
+ mov bx, 169
+ mov cx, 60
+ mov dx, 30
+ mov si, C_LGRAY
+ call fillrect
+ mov ax, 97
+ mov bx, 170
+ mov cx, 58
+ mov dx, 28
+ mov si, C_DASH
+ call fillrect
+ mov ax, [spdfp]
+ or ax, ax
+ jns .a
+ neg ax
+.a:
+ sar ax, 8
+ mov dx, ax
+ SETTXT C_YELLOW, 2
+ mov ax, 100
+ mov bx, 172
+ mov cl, 3
+ call print_num
+ SETTXT C_WHITE, 1
+ mov ax, 114
+ mov bx, 190
+ mov si, txt_kmh
+ call print_str
+ mov ax, 172
+ mov bx, 169
+ mov si, txt_fuel
+ call print_str
+ mov ax, 171
+ mov bx, 179
+ mov cx, 62
+ mov dx, 10
+ mov si, C_LGRAY
+ call fillrect
+ mov ax, 172
+ mov bx, 180
+ mov cx, 60
+ mov dx, 8
+ mov si, C_TRACK
+ call fillrect
+ mov ax, [fuel]
+ xor dx, dx
+ mov cx, 134
+ div cx
+ mov cx, ax
+ mov si, C_GREEN
+ cmp word [fuel], FUELLOW
+ jge .fg
+ mov si, C_RED
+.fg:
+ mov ax, 172
+ mov bx, 180
+ mov dx, 8
+ call fillrect
+ SETTXT C_WHITE, 1
+ mov ax, 172
+ mov bx, 191
+ mov dl, 'E'
+ call putc
+ mov ax, 226
+ mov bx, 191
+ mov dl, 'F'
+ call putc
+ ret
+
+hud_lite:
+ call hud_top
+ jmp hud_bottom
+
+hw_draw_rows:
+ mov word [row_dy], 1
+.r:
+ mov cx, [row_dy]
+ mov ax, 6160
+ xor dx, dx
+ div cx
+ add ax, [pos]
+ mov [row_ph], ax
+ mov bx, HZ
+ add bx, [row_dy]
+ mov [row_y], bx
+ mov si, C_GRASS1
+ test ax, 0x80
+ jz .g1
+ mov si, C_GRASS2
+ jmp .g
+.g1:
+ test ax, 0x20
+ jz .g
+ mov si, C_GRASS3
+.g:
+ xor ax, ax
+ mov cx, SCRW
+ mov dx, 1
+ call fillrect
+ mov cx, [row_dy]
+ mov ax, -54
+ sub ax, [camx]
+ call proj_x
+ mov [row_xl], ax
+ mov cx, [row_dy]
+ mov ax, 54
+ sub ax, [camx]
+ call proj_x
+ mov [row_xr], ax
+ mov ax, [row_dy]
+ mov bx, 3
+ mul bx
+ mov bx, 40
+ div bx
+ or ax, ax
+ jnz .w
+ mov ax, 1
+.w:
+ mov [row_w], ax
+ mov cx, [row_dy]
+ mov ax, -64
+ sub ax, [camx]
+ call proj_x
+ mov bx, ax
+ mov cx, [row_dy]
+ mov ax, 64
+ sub ax, [camx]
+ call proj_x
+ sub ax, bx
+ mov cx, ax
+ mov ax, bx
+ mov bx, [row_y]
+ mov dx, 1
+ mov si, C_SHOULD
+ call fillrect
+ mov ax, [row_xl]
+ mov cx, [row_xr]
+ sub cx, ax
+ mov bx, [row_y]
+ mov dx, 1
+ mov si, C_ROAD1
+ test word [row_ph], 0x100
+ jz .rd
+ mov si, C_ROAD2
+.rd:
+ call fillrect
+ mov ax, [row_xl]
+ mov cx, [row_w]
+ mov si, C_WHITE
+ call fillrect
+ mov ax, [row_xr]
+ sub ax, [row_w]
+ call fillrect
+ mov ax, [row_dy]
+ mov cx, 3
+ mul cx
+ shr ax, 4
+ jnz .rh
+ mov ax, 1
+.rh:
+ mov [row_rh], ax
+ mov word [row_rc], C_METAL
+ test word [row_ph], 0x18
+ jnz .rcol
+ mov word [row_rc], C_METALD
+.rcol:
+ mov cx, [row_dy]
+ mov ax, -68
+ sub ax, [camx]
+ call proj_x
+ mov bx, [row_y]
+ sub bx, [row_rh]
+ inc bx
+ mov cx, [row_w]
+ inc cx
+ mov dx, [row_rh]
+ mov si, [row_rc]
+ call fillrect
+ mov cx, [row_dy]
+ mov ax, 68
+ sub ax, [camx]
+ call proj_x
+ mov cx, [row_w]
+ inc cx
+ call fillrect
+ test word [row_ph], 0x20
+ jz .nodash
+ mov ax, -18
+ sub ax, [camx]
+ mov cx, [row_dy]
+ call proj_x
+ mov dx, [row_w]
+ shr dx, 1
+ sub ax, dx
+ mov cx, [row_w]
+ mov dx, 1
+ call fillrect
+ mov ax, 18
+ sub ax, [camx]
+ mov cx, [row_dy]
+ call proj_x
+ mov dx, [row_w]
+ shr dx, 1
+ sub ax, dx
+ mov cx, [row_w]
+ mov dx, 1
+ call fillrect
+.nodash:
+ inc word [row_dy]
+ mov ax, [row_dy]
+ cmp ax, [maxdy]
+ jbe .r
+ xor ax, ax
+ mov bx, HZ+1
+ mov cx, SCRW
+ mov dx, 2
+ mov si, C_HAZE
+ call fillrect
+ ret
+
+
+; ---- Phase 1 main: draw the fixed screen once and wait for a key ----
+start:
+ cld
+ call init_tables
+ call init_video
+ call build_sky
+ mov word [pos], 3360       ; 420 m
+ mov word [score], 4793
+ mov word [spdfp], 78*256   ; 078 km/h
+ mov word [fuel], FUELMAX/2 ; half-full fuel bar
+ mov word [timeleft], 3000  ; time bar
+ mov word [camx], 0
+ mov word [maxdy], 106
+ mov es, [bufseg]
+ call draw_sky
+ call hw_draw_rows
+ mov ax, 106                ; blue car, left lane, near
+ mov bx, 124
+ mov cx, 27
+ mov dx, 20
+ mov si, C_BLUE
+ call draw_car_rear
+ mov ax, 187                ; teal car, right lane, far
+ mov bx, 94
+ mov cx, 14
+ mov dx, 10
+ mov si, C_TEAL
+ call draw_car_rear
+ mov ax, 160                ; red car, middle lane, very far
+ mov bx, 82
+ mov cx, 8
+ mov dx, 6
+ mov si, C_RED
+ call draw_car_rear
+ call draw_cockpit
+ call hud_lite
+ call flip
+ xor ah, ah                 ; wait for any key
+ int 0x16
+ call shutdown_video
+ mov ax, 0x4c00
+ int 0x21
+
